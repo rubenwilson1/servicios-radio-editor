@@ -1,0 +1,9 @@
+Third-party components used by Servicios Radio Editor, each under its own licence.
+
+miniaudio (audio playback and capture) - public domain / MIT No Attribution (choice).
+  third_party/miniaudio.h, David Reid. https://github.com/mackron/miniaudio
+
+Planned (not included yet):
+  VST 3 SDK, Steinberg Media Technologies GmbH - MIT. https://github.com/steinbergmedia/vst3sdk
+  LAME MP3 encoder - LGPL, used only as a separate DLL. https://lame.sourceforge.io/
+  NVDA Controller Client, NV Access - LGPL 2.1, used only as a separate DLL. https://github.com/nvaccess/nvda/tree/master/extras/controllerClient

@@ -1,0 +1,9 @@
+build/
+*.wav
+*.exe
+*.obj
+*.o
+*.log
+.vs/
+.idea/
+*.user
