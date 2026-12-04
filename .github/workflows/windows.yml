@@ -1,0 +1,25 @@
+name: Windows build and accessibility test
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S . -B build -A x64
+      - name: Build
+        run: cmake --build build --config Release
+      - name: Core tests
+        run: ctest --test-dir build -C Release --output-on-failure
+      - name: UI Automation test (reads the accessibility tree like a screen reader)
+        run: build\Release\uia_test.exe build\Release\servicios_radio_editor.exe
+      - name: Upload test build
+        uses: actions/upload-artifact@v4
+        with:
+          name: servicios-radio-editor-m0
+          path: build/Release/servicios_radio_editor.exe
