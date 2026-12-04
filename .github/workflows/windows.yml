@@ -8,6 +8,13 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Fetch miniaudio 0.11.26 (pinned, hash checked)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force third_party | Out-Null
+          Invoke-WebRequest -Uri https://raw.githubusercontent.com/mackron/miniaudio/0.11.26/miniaudio.h -OutFile third_party/miniaudio.h
+          $h = (Get-FileHash third_party/miniaudio.h -Algorithm SHA256).Hash.ToLower()
+          if ($h -ne '6b376c7fbb1352ba1e0e432ab66069b335ea9405e45cb6c30b97ef0f3c9c3e0e') { throw "miniaudio hash mismatch: $h" }
       - name: Configure
         run: cmake -S . -B build -A x64
       - name: Build
