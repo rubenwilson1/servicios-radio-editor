@@ -31,18 +31,22 @@ class SharedModel {
 };
 
 // Stateless mixer: render [pos, pos+n) of the project into out_l/out_r (overwrites). Same result for any block split.
-void mix_block(const Snapshot& s, int64_t pos, int n, float* out_l, float* out_r);
+// With a FxPool, item and track effect chains are applied; the pool owns their per-voice state (audio thread only).
+class FxPool;
+void mix_block(const Snapshot& s, int64_t pos, int n, float* out_l, float* out_r, FxPool* pool = nullptr);
 
 // Transport driven by the audio callback.
 class Engine {
  public:
-  explicit Engine(SharedModel& m) : m_(m) {}
+  explicit Engine(SharedModel& m);  // in audio.cpp: FxPool is incomplete here
+  ~Engine();
   void play() { playing_ = true; } void pause() { playing_ = false; }
   void seek(int64_t frame) { pos_ = frame; }
   int64_t position() const { return pos_; } bool playing() const { return playing_; }
   void process(float* l, float* r, int n);  // audio thread; never blocks or allocates
  private:
   SharedModel& m_; std::atomic<int64_t> pos_{0}; std::atomic<bool> playing_{false};
+  std::unique_ptr<FxPool> pool_;  // effect states; audio thread only
 };
 std::vector<float> render_all(const Snapshot& s, std::vector<float>* right, int block = 512);  // offline export
 double project_length(const Project& p);
