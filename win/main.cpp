@@ -2,6 +2,7 @@
 // Up/Down = track. Left/Right = item inside the track. Enter = track active for editing (like Audacity).
 // M = mute. Space = play/pause. R = record. Ctrl+C/X/V/Del/Z/Y = edit on all active tracks.
 // Ctrl+E = effects of the focused item (Ctrl+Shift+E = of the whole track). Ctrl+D = offline processes.
+// Ctrl+U = update (auto-check at startup; version.txt in the dev release holds the build SHA).
 #ifndef UNICODE
 #define UNICODE
 #endif
@@ -10,6 +11,7 @@
 #endif
 #include <windows.h>
 #include <shellapi.h>
+#include <commdlg.h>
 #include <algorithm>
 #include <memory>
 #include <string>
@@ -19,6 +21,7 @@
 #include "../core/audio_io.h"
 #include "../core/editor.h"
 #include "fx_ui.h"
+#include "updater.h"
 #include <commctrl.h>
 using namespace tk;
 
@@ -94,26 +97,25 @@ static void stop_recording() {
   say("Grabación terminada, " + fmt_time(it.length));
 }
 
-static WNDPROC g_oldlb;
-static LRESULT CALLBACK LbProc(HWND h, UINT m, WPARAM w, LPARAM l) {
-  if (m == WM_KEYDOWN) {
-    bool ctrl = GetKeyState(VK_CONTROL) & 0x8000;
+static void import_dialog();
+static void import_dialog_fwd() { import_dialog(); }
+static bool handle_action(int w, bool ctrl, bool shift) {
     int c = (int)SendMessageW(g_lt, LB_GETCURSEL, 0, 0); if (c < 0) c = 0;
-    Project p = snap(); if (p.tracks.empty()) return 0; if (c >= (int)p.tracks.size()) c = (int)p.tracks.size() - 1;
+    Project p = snap(); if (p.tracks.empty()) return true; if (c >= (int)p.tracks.size()) c = (int)p.tracks.size() - 1;
     clamp_ci(); int it = g_ci[c]; bool armed = p.tracks[c].armed;
     auto need_armed = [&]() { if (!armed) { say("La pista no está activada, no se cambia nada"); return false; } return true; };
     auto need_item = [&]() { if (it < 0 || it >= (int)p.tracks[c].items.size()) { say("No hay elemento seleccionado"); return false; } return true; };
-    if (w == VK_RETURN) { g_m.edit([&](Project& q) { q.tracks[c].armed = !q.tracks[c].armed; }); say(armed ? "Pista no activada" : "Pista activada"); return 0; }
-    if (w == 'M' && !ctrl) { g_m.edit([&](Project& q) { q.tracks[c].mute = !q.tracks[c].mute; }); say(p.tracks[c].mute ? "Pista con sonido" : "Pista silenciada"); return 0; }
-    if (w == VK_SPACE) { if (g_eng.playing()) { g_eng.pause(); say("Pausa en " + fmt_time(playhead())); } else { g_eng.play(); say("Reproduciendo"); } return 0; }
+    if (w == VK_RETURN) { g_m.edit([&](Project& q) { q.tracks[c].armed = !q.tracks[c].armed; }); say(armed ? "Pista no activada" : "Pista activada"); return true; }
+    if (w == 'M' && !ctrl) { g_m.edit([&](Project& q) { q.tracks[c].mute = !q.tracks[c].mute; }); say(p.tracks[c].mute ? "Pista con sonido" : "Pista silenciada"); return true; }
+    if (w == VK_SPACE) { if (g_eng.playing()) { g_eng.pause(); say("Pausa en " + fmt_time(playhead())); } else { g_eng.play(); say("Reproduciendo"); } return true; }
     if (w == 'R' && !ctrl) {
-      if (g_rec) { stop_recording(); return 0; }
-      if (!need_armed()) return 0;
+      if (g_rec) { stop_recording(); return true; }
+      if (!need_armed()) return true;
       g_rl.clear(); g_rr.clear(); g_rec_start = playhead(); g_rec_track = c;
-      if (!g_io.start_capture()) { say("No se pudo grabar: " + g_io.error()); return 0; }
-      g_rec = true; SetTimer(g_hwnd, 1, 100, 0); say("Grabando en la pista " + std::to_string(c + 1)); return 0; }
-    if (w == VK_HOME) { g_eng.seek(0); say("Posición cero"); return 0; }
-    if (w == VK_END) { g_eng.seek((int64_t)(project_length(p) * kRate)); say("Final, " + fmt_time(playhead())); return 0; }
+      if (!g_io.start_capture()) { say("No se pudo grabar: " + g_io.error()); return true; }
+      g_rec = true; SetTimer(g_hwnd, 1, 100, 0); say("Grabando en la pista " + std::to_string(c + 1)); return true; }
+    if (w == VK_HOME) { g_eng.seek(0); say("Posición cero"); return true; }
+    if (w == VK_END) { g_eng.seek((int64_t)(project_length(p) * kRate)); say("Final, " + fmt_time(playhead())); return true; }
     // Edits apply to every armed track (Rubén's rule), one item per track: its current item.
     auto armed_sel = [&]() { std::vector<std::pair<int, int>> sel;
       for (int t = 0; t < (int)p.tracks.size(); ++t)
@@ -122,31 +124,119 @@ static LRESULT CALLBACK LbProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     auto any_armed = [&]() { for (auto& t : p.tracks) if (t.armed) return true; return false; };
     auto need_edit = [&]() { if (!any_armed()) { say("No hay pistas activadas, no se cambia nada"); return false; }
       if (armed_sel().empty()) { say("No hay elementos en las pistas activadas"); return false; } return true; };
+    if (ctrl && w == 'U') {  // auto-update: install if a new build was found, otherwise re-check
+      if (sre::g_update_available) { say("Actualizando"); sre::updater_install_async(g_hwnd); }
+      else { say("Buscando actualizaciones"); sre::updater_check_async(g_hwnd, true); }
+      return true; }
+    if (ctrl && w == 'I') { import_dialog_fwd(); return true; }
     if (ctrl && w == 'E') {  // effects of the focused item; Ctrl+Shift+E = effects of the whole track
-      bool shift = GetKeyState(VK_SHIFT) & 0x8000;
       int item = (!shift && it >= 0 && it < (int)p.tracks[c].items.size()) ? it : -1;
-      sre::fx_chain_dialog(g_hwnd, g_m, c, item); fill_all(); say(""); return 0; }
+      sre::fx_chain_dialog(g_hwnd, g_m, c, item); fill_all(); say(""); return true; }
     if (ctrl && w == 'D') {  // offline processes on the current item of every armed track
       std::string r = sre::process_dialog(g_hwnd, g_m, g_e, armed_sel()); clamp_ci(); fill_all();
-      say(r); return 0; }
-    if (ctrl && w == 'C') { if (need_edit()) say(g_e.copy_multi(armed_sel())); return 0; }
-    if (ctrl && w == 'X') { if (need_edit()) { std::string r = g_e.cut_multi(armed_sel()); clamp_ci(); say(r); } return 0; }
-    if (w == VK_DELETE) { if (need_edit()) { std::string r = g_e.remove_multi(armed_sel()); clamp_ci(); say(r); } return 0; }
+      say(r); return true; }
+    if (ctrl && w == 'C') { if (need_edit()) say(g_e.copy_multi(armed_sel())); return true; }
+    if (ctrl && w == 'X') { if (need_edit()) { std::string r = g_e.cut_multi(armed_sel()); clamp_ci(); say(r); } return true; }
+    if (w == VK_DELETE) { if (need_edit()) { std::string r = g_e.remove_multi(armed_sel()); clamp_ci(); say(r); } return true; }
     if (ctrl && w == 'V') {
       std::vector<std::wstring> files;
-      if (clipboard_files(files)) { if (!need_armed()) return 0; say(import_files(c, files)); return 0; }
+      if (clipboard_files(files)) { if (!need_armed()) return true; say(import_files(c, files)); return true; }
       std::vector<bool> armed_flags; for (auto& t : p.tracks) armed_flags.push_back(t.armed);
       std::string r = g_e.paste_multi(playhead(), armed_flags); clamp_ci();
       if (!r.empty() && c < (int)snap().tracks.size() && !snap().tracks[c].items.empty()) g_ci[c] = (int)snap().tracks[c].items.size() - 1;
-      say(r.empty() ? "No hay nada que pegar o las pistas de origen no están activadas" : r); return 0; }
-    if (ctrl && w == 'Z') { say(g_e.undo()); clamp_ci(); return 0; }
-    if (ctrl && w == 'Y') { say(g_e.redo()); clamp_ci(); return 0; }
+      say(r.empty() ? "No hay nada que pegar o las pistas de origen no están activadas" : r); return true; }
+    if (ctrl && w == 'Z') { say(g_e.undo()); clamp_ci(); return true; }
+    if (ctrl && w == 'Y') { say(g_e.redo()); clamp_ci(); return true; }
     if (w == VK_LEFT || w == VK_RIGHT) {
       int n = (int)p.tracks[c].items.size();
       int d = w == VK_RIGHT ? (it < 0 ? 0 : it + 1) : (it < 0 ? -1 : it - 1);
-      if (n == 0 || d < 0 || d >= n) { MessageBeep(MB_OK); return 0; }
-      g_ci[c] = d; g_item_only = true; say(""); g_item_only = false; return 0; }
+      if (n == 0 || d < 0 || d >= n) { MessageBeep(MB_OK); return true; }
+      g_ci[c] = d; g_item_only = true; say(""); g_item_only = false; return true; }
+    return true;
+}
+// Native open dialog behind Archivo > Importar (NVDA reads it as any file dialog).
+static void import_dialog() {
+  int c = (int)SendMessageW(g_lt, LB_GETCURSEL, 0, 0); if (c < 0) c = 0;
+  Project p = snap(); if (p.tracks.empty()) return;
+  if (!p.tracks[c].armed) { say("La pista no está activada, no se importa nada"); return; }
+  wchar_t buf[16384] = {0};
+  OPENFILENAMEW ofn{sizeof ofn}; ofn.hwndOwner = g_hwnd; ofn.lpstrFilter = L"Audio WAV (*.wav)\0*.wav\0Todos (*.*)\0*.*\0";
+  ofn.lpstrFile = buf; ofn.nMaxFile = 16384; ofn.Flags = OFN_FILEMUSTEXIST | OFN_ALLOWMULTISELECT | OFN_EXPLORER; ofn.lpstrTitle = L"Importar archivos WAV";
+  if (!GetOpenFileNameW(&ofn)) return;
+  std::vector<std::wstring> files;
+  wchar_t* s = buf; std::wstring first = s; s += first.size() + 1;
+  if (!*s) files.push_back(first);
+  else while (*s) { files.push_back(first + L"\\" + s); s += wcslen(s) + 1; }
+  say(import_files(c, files));
+}
+enum MenuId { MI_IMPORT = 1001, MI_EXIT, MI_COPY = 1101, MI_CUT, MI_PASTE, MI_DELETE, MI_UNDO, MI_REDO, MI_PROCESS,
+  MI_FX_ITEM = 1201, MI_FX_TRACK, MI_PLAY = 1301, MI_REC, MI_HOME, MI_END, MI_ARM, MI_MUTE, MI_PREV_ITEM, MI_NEXT_ITEM, MI_UPDATE };
+// Menu bar: Archivo, Edición, Efectos, Controles. Native menus are read by NVDA with Alt.
+static HMENU make_menus() {
+  HMENU bar = CreateMenu();
+  HMENU a = CreatePopupMenu();
+  AppendMenuW(a, MF_STRING, MI_IMPORT, L"&Importar archivos WAV...\tCtrl+I");
+  AppendMenuW(a, MF_SEPARATOR, 0, nullptr);
+  AppendMenuW(a, MF_STRING, MI_EXIT, L"&Salir\tAlt+F4");
+  AppendMenuW(bar, MF_POPUP, (UINT_PTR)a, L"&Archivo");
+  HMENU e = CreatePopupMenu();
+  AppendMenuW(e, MF_STRING, MI_COPY, L"&Copiar\tCtrl+C");
+  AppendMenuW(e, MF_STRING, MI_CUT, L"Cor&tar\tCtrl+X");
+  AppendMenuW(e, MF_STRING, MI_PASTE, L"&Pegar\tCtrl+V");
+  AppendMenuW(e, MF_STRING, MI_DELETE, L"&Eliminar\tSupr");
+  AppendMenuW(e, MF_SEPARATOR, 0, nullptr);
+  AppendMenuW(e, MF_STRING, MI_UNDO, L"&Deshacer\tCtrl+Z");
+  AppendMenuW(e, MF_STRING, MI_REDO, L"&Rehacer\tCtrl+Y");
+  AppendMenuW(e, MF_SEPARATOR, 0, nullptr);
+  AppendMenuW(e, MF_STRING, MI_PROCESS, L"&Procesar elemento...\tCtrl+D");
+  AppendMenuW(bar, MF_POPUP, (UINT_PTR)e, L"&Edición");
+  HMENU f = CreatePopupMenu();
+  AppendMenuW(f, MF_STRING, MI_FX_ITEM, L"Efectos del &elemento...\tCtrl+E");
+  AppendMenuW(f, MF_STRING, MI_FX_TRACK, L"Efectos de la &pista...\tCtrl+Mayús+E");
+  AppendMenuW(bar, MF_POPUP, (UINT_PTR)f, L"E&fectos");
+  HMENU c2 = CreatePopupMenu();
+  AppendMenuW(c2, MF_STRING, MI_PLAY, L"&Reproducir o pausar\tEspacio");
+  AppendMenuW(c2, MF_STRING, MI_REC, L"&Grabar o parar\tR");
+  AppendMenuW(c2, MF_STRING, MI_HOME, L"Ir al &principio\tInicio");
+  AppendMenuW(c2, MF_STRING, MI_END, L"Ir al &final\tFin");
+  AppendMenuW(c2, MF_SEPARATOR, 0, nullptr);
+  AppendMenuW(c2, MF_STRING, MI_ARM, L"&Activar o desactivar pista\tIntro");
+  AppendMenuW(c2, MF_STRING, MI_MUTE, L"&Silenciar pista\tM");
+  AppendMenuW(c2, MF_SEPARATOR, 0, nullptr);
+  AppendMenuW(c2, MF_STRING, MI_PREV_ITEM, L"Elemento an&terior\tCtrl+Izquierda");
+  AppendMenuW(c2, MF_STRING, MI_NEXT_ITEM, L"Elemento &siguiente\tCtrl+Derecha");
+  AppendMenuW(c2, MF_SEPARATOR, 0, nullptr);
+  AppendMenuW(c2, MF_STRING, MI_UPDATE, L"Buscar &actualizaciones\tCtrl+U");
+  AppendMenuW(bar, MF_POPUP, (UINT_PTR)c2, L"&Controles");
+  return bar;
+}
+static void menu_action(int id) {
+  switch (id) {
+    case MI_IMPORT: import_dialog(); break;
+    case MI_EXIT: PostQuitMessage(0); break;
+    case MI_COPY: handle_action('C', true, false); break;
+    case MI_CUT: handle_action('X', true, false); break;
+    case MI_PASTE: handle_action('V', true, false); break;
+    case MI_DELETE: handle_action(VK_DELETE, false, false); break;
+    case MI_UNDO: handle_action('Z', true, false); break;
+    case MI_REDO: handle_action('Y', true, false); break;
+    case MI_PROCESS: handle_action('D', true, false); break;
+    case MI_FX_ITEM: handle_action('E', true, false); break;
+    case MI_FX_TRACK: handle_action('E', true, true); break;
+    case MI_PLAY: handle_action(VK_SPACE, false, false); break;
+    case MI_REC: handle_action('R', false, false); break;
+    case MI_HOME: handle_action(VK_HOME, false, false); break;
+    case MI_END: handle_action(VK_END, false, false); break;
+    case MI_ARM: handle_action(VK_RETURN, false, false); break;
+    case MI_MUTE: handle_action('M', false, false); break;
+    case MI_PREV_ITEM: handle_action(VK_LEFT, false, false); break;
+    case MI_NEXT_ITEM: handle_action(VK_RIGHT, false, false); break;
+    case MI_UPDATE: handle_action('U', true, false); break;
   }
+}
+static WNDPROC g_oldlb;
+static LRESULT CALLBACK LbProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+  if (m == WM_KEYDOWN) { handle_action((int)w, !!(GetKeyState(VK_CONTROL) & 0x8000), !!(GetKeyState(VK_SHIFT) & 0x8000)); return 0; }
   if (m == WM_CHAR) return 0;
   if (m == WM_GETDLGCODE) return DLGC_WANTALLKEYS;
   return CallWindowProcW(g_oldlb, h, m, w, l);
@@ -157,8 +247,11 @@ static LRESULT CALLBACK Proc(HWND h, UINT m, WPARAM w, LPARAM l) {
       MoveWindow(g_lbl1, 8, 4, W_ - 16, 20, TRUE); MoveWindow(g_lt, 8, 26, W_ - 16, H_ - 34, TRUE); return 0; }
     case WM_SETFOCUS: SetFocus(g_lt); return 0;
     case WM_TIMER: if (g_rec) { std::vector<float> a, b; g_io.drain_capture(a, b); g_rl.insert(g_rl.end(), a.begin(), a.end()); g_rr.insert(g_rr.end(), b.begin(), b.end()); } return 0;
+    case sre::WM_UPD_ANNOUNCE: { std::string* s = (std::string*)l; say(*s); delete s; return 0; }
+    case sre::WM_UPD_QUIT: PostQuitMessage(0); return 0;
     case WM_COMMAND:
       if (HIWORD(w) == LBN_SELCHANGE && (HWND)l == g_lt) { int s = (int)SendMessageW(g_lt, LB_GETCURSEL, 0, 0); if (s >= 0) g_m.edit([&](Project& p) { p.cur_track = s; }); }
+      else if (HIWORD(w) == 0 && l == 0) menu_action(LOWORD(w));
       return 0;
     case WM_DESTROY: if (g_rec) g_io.stop_capture(); g_io.stop_playback(); PostQuitMessage(0); return 0;
   }
@@ -170,11 +263,12 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR, int show) {
   g_ci.assign(2, -1);
   WNDCLASSW wc{}; wc.lpfnWndProc = Proc; wc.hInstance = hi; wc.lpszClassName = L"SreMain"; wc.hCursor = LoadCursor(0, IDC_ARROW); wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1); RegisterClassW(&wc);
   g_hwnd = CreateWindowExW(WS_EX_CONTROLPARENT, L"SreMain", L"Servicios Radio Editor", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, 800, 400, 0, 0, hi, 0);
+  SetMenu(g_hwnd, make_menus());
   g_lbl1 = CreateWindowW(L"STATIC", L"Pistas", WS_CHILD | WS_VISIBLE, 0, 0, 10, 10, g_hwnd, 0, hi, 0);
   g_lt = CreateWindowW(L"LISTBOX", L"Pistas", WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT, 0, 0, 10, 10, g_hwnd, (HMENU)101, hi, 0);
   g_oldlb = (WNDPROC)SetWindowLongPtrW(g_lt, GWLP_WNDPROC, (LONG_PTR)LbProc);
   { INITCOMMONCONTROLSEX ic{sizeof ic, ICC_BAR_CLASSES}; InitCommonControlsEx(&ic); }
-  fill_all(); g_io.start_playback(g_eng);
+  fill_all(); g_io.start_playback(g_eng); sre::updater_check_async(g_hwnd, false);
   ShowWindow(g_hwnd, show); SetFocus(g_lt);
   MSG msg; while (GetMessage(&msg, 0, 0, 0)) { if (!IsDialogMessageW(g_hwnd, &msg)) { TranslateMessage(&msg); DispatchMessage(&msg); } }
   return 0;
