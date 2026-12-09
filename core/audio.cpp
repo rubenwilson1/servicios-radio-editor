@@ -1,4 +1,5 @@
 #include "audio.h"
+#include "fx.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -15,35 +16,62 @@ static float fade_gain(const Item& it, double t) {  // t = seconds from item sta
   if (it.fade_out > 0 && rem < it.fade_out) g *= (float)(rem / it.fade_out);
   return g < 0 ? 0 : g;
 }
-void mix_block(const Snapshot& s, int64_t pos, int n, float* L, float* R) {
+void mix_block(const Snapshot& s, int64_t pos, int n, float* L, float* R, FxPool* pool) {
   std::fill(L, L + n, 0.f); std::fill(R, R + n, 0.f);
   bool any_solo = false; for (auto& t : s.project.tracks) any_solo |= t.solo;
-  for (auto& tr : s.project.tracks) {
+  float *tl = nullptr, *tr2 = nullptr, *il = nullptr, *ir = nullptr;
+  for (int ti = 0; ti < (int)s.project.tracks.size(); ++ti) {
+    const Track& tr = s.project.tracks[ti];
     if (tr.mute || (any_solo && !tr.solo)) continue;
-    for (auto& it : tr.items) {
+    bool track_fx = pool && !tr.fx.empty();
+    float* dl = L; float* dr = R;
+    if (track_fx) { if (!tl) pool->scratch(n, &tl, &tr2, &il, &ir); std::fill(tl, tl + n, 0.f); std::fill(tr2, tr2 + n, 0.f); dl = tl; dr = tr2; }
+    for (int ii = 0; ii < (int)tr.items.size(); ++ii) {
+      const Item& it = tr.items[ii];
       if (it.source < 0 || it.source >= (int)s.sources.size()) continue;
       const Source& src = *s.sources[it.source];
       int64_t a = (int64_t)std::llround(it.start * kRate), len = (int64_t)std::llround(it.length * kRate);
       int64_t so = (int64_t)std::llround(it.src_offset * kRate);
       int64_t lo = std::max<int64_t>(pos, a), hi = std::min<int64_t>(pos + n, a + len);
-      for (int64_t f = lo; f < hi; ++f) {
-        int64_t si = so + (f - a); if (si < 0 || si >= (int64_t)src.frames()) continue;
-        float g = fade_gain(it, (double)(f - a) / kRate) * tr.gain;
-        L[f - pos] += src.l[si] * g; R[f - pos] += src.r[si] * g;
+      if (lo >= hi) continue;
+      float* wl = dl + (lo - pos); float* wr = dr + (lo - pos);  // where this item lands in the block
+      if (pool && !it.fx.empty()) {  // render into scratch, run the item chain, then add
+        if (!tl) pool->scratch(n, &tl, &tr2, &il, &ir);
+        std::fill(il, il + (hi - lo), 0.f); std::fill(ir, ir + (hi - lo), 0.f);
+        for (int64_t f = lo; f < hi; ++f) {
+          int64_t si = so + (f - a); if (si < 0 || si >= (int64_t)src.frames()) continue;
+          float g = fade_gain(it, (double)(f - a) / kRate);
+          il[f - lo] += src.l[si] * g; ir[f - lo] += src.r[si] * g;
+        }
+        pool->chain(ti, ii).process(il, ir, (int)(hi - lo), it.fx);
+        for (int64_t f = lo; f < hi; ++f) { wl[f - lo] += il[f - lo] * tr.gain; wr[f - lo] += ir[f - lo] * tr.gain; }
+      } else {
+        for (int64_t f = lo; f < hi; ++f) {
+          int64_t si = so + (f - a); if (si < 0 || si >= (int64_t)src.frames()) continue;
+          float g = fade_gain(it, (double)(f - a) / kRate) * tr.gain;
+          wl[f - lo] += src.l[si] * g; wr[f - lo] += src.r[si] * g;
+        }
       }
+    }
+    if (track_fx) {  // run the track chain on the summed track buffer, then add to the mix
+      pool->chain(ti, -1).process(dl, dr, n, tr.fx);
+      for (int i = 0; i < n; ++i) { L[i] += dl[i]; R[i] += dr[i]; }
     }
   }
 }
+Engine::Engine(SharedModel& m) : m_(m) {}
+Engine::~Engine() = default;
 void Engine::process(float* l, float* r, int n) {
   if (!playing_) { std::memset(l, 0, n * sizeof(float)); std::memset(r, 0, n * sizeof(float)); return; }
+  if (!pool_) pool_ = std::make_unique<FxPool>();
   auto snap = m_.snapshot(); int64_t p = pos_;
-  mix_block(*snap, p, n, l, r); pos_ = p + n;
+  mix_block(*snap, p, n, l, r, pool_.get()); pool_->sweep(snap->project); pos_ = p + n;
 }
 double project_length(const Project& p) { double e = 0; for (auto& t : p.tracks) for (auto& i : t.items) e = std::max(e, i.start + i.length); return e; }
 std::vector<float> render_all(const Snapshot& s, std::vector<float>* right, int block) {
   int64_t total = (int64_t)std::ceil(project_length(s.project) * kRate);
-  std::vector<float> L(total), R(total);
-  for (int64_t p = 0; p < total; p += block) { int n = (int)std::min<int64_t>(block, total - p); mix_block(s, p, n, &L[p], &R[p]); }
+  std::vector<float> L(total), R(total); FxPool pool;
+  for (int64_t p = 0; p < total; p += block) { int n = (int)std::min<int64_t>(block, total - p); mix_block(s, p, n, &L[p], &R[p], &pool); }
   if (right) *right = std::move(R);
   return L;
 }
