@@ -28,3 +28,6 @@ Source: "build\Release\servicios_radio_editor.exe"; DestDir: "{app}"; Flags: ign
 Name: "{group}\Servicios Radio Editor"; Filename: "{app}\servicios_radio_editor.exe"
 Name: "{group}\Desinstalar Servicios Radio Editor"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\Servicios Radio Editor"; Filename: "{app}\servicios_radio_editor.exe"; Tasks: desktopicon
+
+[Run]
+Filename: "{app}\servicios_radio_editor.exe"; Flags: nowait
