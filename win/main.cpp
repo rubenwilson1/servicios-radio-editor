@@ -64,7 +64,11 @@ static void say(const std::string& msg) {
   SendMessageW(g_lt, WM_SETREDRAW, FALSE, 0);
   SendMessageW(g_lt, LB_DELETESTRING, c, 0); SendMessageW(g_lt, LB_INSERTSTRING, c, (LPARAM)track_text(p, c).c_str());
   SendMessageW(g_lt, LB_SETCURSEL, c, 0); SendMessageW(g_lt, WM_SETREDRAW, TRUE, 0);
-  g_msg.clear(); NotifyWinEvent(EVENT_OBJECT_FOCUS, g_lt, OBJID_CLIENT, c + 1);
+  g_msg.clear();
+  // Name change first: without it NVDA re-reads its cached text for the line and repeats the old item.
+  NotifyWinEvent(EVENT_OBJECT_NAMECHANGE, g_lt, OBJID_CLIENT, c + 1);
+  NotifyWinEvent(EVENT_OBJECT_SELECTION, g_lt, OBJID_CLIENT, c + 1);
+  NotifyWinEvent(EVENT_OBJECT_FOCUS, g_lt, OBJID_CLIENT, c + 1);
 }
 static void clamp_ci() { Project p = snap(); g_ci.resize(p.tracks.size(), -1);
   for (size_t i = 0; i < p.tracks.size(); ++i) { int n = (int)p.tracks[i].items.size(); if (g_ci[i] >= n) g_ci[i] = n - 1; } }
@@ -203,8 +207,8 @@ static HMENU make_menus() {
   AppendMenuW(c2, MF_STRING, MI_ARM, L"&Activar o desactivar pista\tIntro");
   AppendMenuW(c2, MF_STRING, MI_MUTE, L"&Silenciar pista\tM");
   AppendMenuW(c2, MF_SEPARATOR, 0, nullptr);
-  AppendMenuW(c2, MF_STRING, MI_PREV_ITEM, L"Elemento an&terior\tCtrl+Izquierda");
-  AppendMenuW(c2, MF_STRING, MI_NEXT_ITEM, L"Elemento &siguiente\tCtrl+Derecha");
+  AppendMenuW(c2, MF_STRING, MI_PREV_ITEM, L"Elemento an&terior\tCtrl+Izquierda o Alt+Izquierda");
+  AppendMenuW(c2, MF_STRING, MI_NEXT_ITEM, L"Elemento &siguiente\tCtrl+Derecha o Alt+Derecha");
   AppendMenuW(c2, MF_SEPARATOR, 0, nullptr);
   AppendMenuW(c2, MF_STRING, MI_UPDATE, L"Buscar &actualizaciones\tCtrl+U");
   AppendMenuW(bar, MF_POPUP, (UINT_PTR)c2, L"&Controles");
@@ -237,6 +241,8 @@ static void menu_action(int id) {
 static WNDPROC g_oldlb;
 static LRESULT CALLBACK LbProc(HWND h, UINT m, WPARAM w, LPARAM l) {
   if (m == WM_KEYDOWN) { handle_action((int)w, !!(GetKeyState(VK_CONTROL) & 0x8000), !!(GetKeyState(VK_SHIFT) & 0x8000)); return 0; }
+  // Alt+Left/Right: same item move, arrives as SYSKEY and does not clash with NVDA's word navigation.
+  if (m == WM_SYSKEYDOWN && (w == VK_LEFT || w == VK_RIGHT)) { handle_action((int)w, false, false); return 0; }
   if (m == WM_CHAR) return 0;
   if (m == WM_GETDLGCODE) return DLGC_WANTALLKEYS;
   return CallWindowProcW(g_oldlb, h, m, w, l);
