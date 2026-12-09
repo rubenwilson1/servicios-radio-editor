@@ -53,7 +53,7 @@ struct ParamDialog : Modal {
   void adjust(int pi, float steps) {  // steps in units of 1% of the range
     FxParamDef d = fx_param_def(type, pi);
     float v = getv(pi) + steps * 0.01f * (d.mx - d.mn);
-    v = std::max(d.mn, std::min(d.mx, v));
+    v = (std::max)(d.mn, (std::min)(d.mx, v));
     if (d.decimals == 0) v = std::round(v);
     setv(pi, v);
     int row = (int)SendMessageW(list, LB_GETCURSEL, 0, 0);
@@ -120,7 +120,7 @@ struct OneParamDialog : Modal {
     wchar_t b[128]; _snwprintf(b, 128, L"%s: %.*f %s", label.c_str(), decimals, (double)v, unit.c_str());
     SetWindowTextW(val, b);
   }
-  void set_from(float nv) { v = std::max(mn, std::min(mx, nv)); if (decimals == 0) v = std::round(v); show_v();
+  void set_from(float nv) { v = (std::max)(mn, (std::min)(mx, nv)); if (decimals == 0) v = std::round(v); show_v();
     SendMessageW(bar, TBM_SETPOS, TRUE, (int)((v - mn) / (mx - mn) * 1000)); }
   void build() override {
     add(L"STATIC", label + L" (flechas 1%, Re/Av Pág 10%, Inicio/Fin)", 0, 10, 10, 420, 18, 0);
