@@ -1,5 +1,8 @@
 #pragma once
 // NVDA-first modal dialogs for built-in effects: only native controls with real focus.
+#ifndef NOMINMAX
+#define NOMINMAX  // keep std::min/std::max usable under windows.h (MSVC)
+#endif
 #include "../core/audio.h"
 #include "../core/editor.h"
 #include <functional>
