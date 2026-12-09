@@ -48,9 +48,16 @@ int wmain(int argc, wchar_t** argv) {
     if (ok) { CONTROLTYPEID ct = 0; e->get_CurrentControlType(&ct); CHECK(ct == UIA_MenuItemControlTypeId); e->Release(); } }
   // Item change: Right arrow on the listbox rewrites the line to the item's times ("inicio ..., duración ...").
   HWND lb = FindWindowExW(h, nullptr, L"LISTBOX", nullptr); CHECK(lb != nullptr);
-  if (lb) { PostMessageW(lb, WM_KEYDOWN, VK_RIGHT, 0); Sleep(400);
-    IUIAutomationElement* root2 = nullptr; CHECK(SUCCEEDED(ua->ElementFromHandle(h, &root2)));
-    if (root2) { IUIAutomationElement* e = nullptr; bool ok = find_prefix(w, root2, L"inicio ", &e); std::wprintf(L"item change: %s\n", ok ? L"found" : L"MISSING"); CHECK(ok); if (ok) e->Release(); root2->Release(); } }
+  if (lb) { PostMessageW(lb, WM_KEYDOWN, VK_RIGHT, 0);
+    bool ok = false;
+    for (int i = 0; i < 20 && !ok; ++i) { Sleep(150);
+      wchar_t buf[512] = {}; int sel = (int)SendMessageW(lb, LB_GETCURSEL, 0, 0);
+      SendMessageW(lb, LB_GETTEXT, sel >= 0 ? sel : 0, (LPARAM)buf);
+      std::wprintf(L"line after key (try %d): %s\n", i, buf);
+      IUIAutomationElement* root2 = nullptr;
+      if (SUCCEEDED(ua->ElementFromHandle(h, &root2)) && root2) { IUIAutomationElement* e = nullptr; ok = find_prefix(w, root2, L"inicio ", &e); if (ok) e->Release(); root2->Release(); } }
+    std::wprintf(L"item change: %s\n", ok ? L"found" : L"MISSING"); CHECK(ok);
+    if (!ok) { IUIAutomationElement* root3 = nullptr; if (SUCCEEDED(ua->ElementFromHandle(h, &root3)) && root3) { walk(w, root3, 0); root3->Release(); } } }
   TerminateProcess(pi.hProcess, 0); CloseHandle(pi.hProcess); CloseHandle(pi.hThread);
   std::printf(fails ? "UIA TEST FAILED %d\n" : "UIA TEST OK\n", fails); return fails ? 1 : 0;
 }
