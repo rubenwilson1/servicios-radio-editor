@@ -1,8 +1,10 @@
-name: Windows build and accessibility test
+name: Windows build, installer and accessibility test
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
 permissions:
-  contents: read
+  contents: write  # needed to publish the "dev" prerelease with the installer
 jobs:
   windows:
     runs-on: windows-latest
@@ -23,8 +25,25 @@ jobs:
         run: ctest --test-dir build -C Release --output-on-failure
       - name: UI Automation test (reads the accessibility tree like a screen reader)
         run: build\Release\uia_test.exe build\Release\servicios_radio_editor.exe
+      - name: Build installer (Inno Setup 6)
+        run: |
+          choco install innosetup --no-progress -y
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer.iss
       - name: Upload test build
         uses: actions/upload-artifact@v4
         with:
           name: servicios-radio-editor-m0
           path: build/Release/servicios_radio_editor.exe
+      - name: Upload installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: ServiciosRadioEditor-Setup
+          path: installer-output/ServiciosRadioEditor-Setup.exe
+      - name: Publish "dev" prerelease (stable direct-download URLs)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release delete dev -y --cleanup-tag 2>$null
+          if ($LASTEXITCODE -gt 1) { throw "gh release delete failed" }
+          gh release create dev --prerelease --title "Build de desarrollo" --notes "Build automatica de main. Instalador: ServiciosRadioEditor-Setup.exe" installer-output/ServiciosRadioEditor-Setup.exe build/Release/servicios_radio_editor.exe
