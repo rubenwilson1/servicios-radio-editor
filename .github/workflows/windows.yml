@@ -25,6 +25,8 @@ jobs:
         run: ctest --test-dir build -C Release --output-on-failure
       - name: UI Automation test (reads the accessibility tree like a screen reader)
         run: build\Release\uia_test.exe build\Release\servicios_radio_editor.exe
+      - name: Real keystroke test (SendInput: Ctrl+arrows and Alt+arrows move the focused item)
+        run: build\Release\key_test.exe build\Release\servicios_radio_editor.exe
       - name: Build installer (Inno Setup 6)
         run: |
           choco install innosetup --no-progress -y
