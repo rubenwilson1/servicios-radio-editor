@@ -16,6 +16,12 @@ static void walk(IUIAutomationTreeWalker* w, IUIAutomationElement* e, int depth)
   IUIAutomationElement* c = nullptr; w->GetFirstChildElement(e, &c);
   while (c) { walk(w, c, depth + 1); IUIAutomationElement* n = nullptr; w->GetNextSiblingElement(c, &n); c->Release(); c = n; }
 }
+static bool find_named(IUIAutomationTreeWalker* w, IUIAutomationElement* e, const std::wstring& nm, IUIAutomationElement** out) {
+  if (name_of(e) == nm) { e->AddRef(); *out = e; return true; }
+  IUIAutomationElement* c = nullptr; w->GetFirstChildElement(e, &c);
+  while (c) { if (find_named(w, c, nm, out)) { c->Release(); return true; } IUIAutomationElement* n = nullptr; w->GetNextSiblingElement(c, &n); c->Release(); c = n; }
+  return false;
+}
 static bool find_prefix(IUIAutomationTreeWalker* w, IUIAutomationElement* e, const std::wstring& pfx, IUIAutomationElement** out) {
   if (name_of(e).find(pfx) == 0) { e->AddRef(); *out = e; return true; }
   IUIAutomationElement* c = nullptr; w->GetFirstChildElement(e, &c);
@@ -36,6 +42,15 @@ int wmain(int argc, wchar_t** argv) {
   const wchar_t* expect[] = {L"Pista 1 de 2: Voz", L"Pista 2 de 2: M\u00FAsica"};
   for (auto n : expect) { IUIAutomationElement* e = nullptr; bool ok = find_prefix(w, root, n, &e); std::wprintf(L"%s: %s\n", n, ok ? L"found" : L"MISSING"); CHECK(ok);
     if (ok) { RECT r{}; e->get_CurrentBoundingRectangle(&r); CHECK(r.right > r.left && r.bottom > r.top); CONTROLTYPEID ct = 0; e->get_CurrentControlType(&ct); CHECK(ct == UIA_ListItemControlTypeId); e->Release(); } }
+  // Menu bar: Archivo, Edición, Efectos, Controles must be reachable the way a screen reader sees them.
+  const wchar_t* menus[] = {L"Archivo", L"Edición", L"Efectos", L"Controles"};
+  for (auto n : menus) { IUIAutomationElement* e = nullptr; bool ok = find_named(w, root, n, &e); std::wprintf(L"menu %s: %s\n", n, ok ? L"found" : L"MISSING"); CHECK(ok);
+    if (ok) { CONTROLTYPEID ct = 0; e->get_CurrentControlType(&ct); CHECK(ct == UIA_MenuItemControlTypeId); e->Release(); } }
+  // Item change: Right arrow on the listbox rewrites the line to the item's times ("inicio ..., duración ...").
+  HWND lb = FindWindowExW(h, nullptr, L"LISTBOX", nullptr); CHECK(lb != nullptr);
+  if (lb) { PostMessageW(lb, WM_KEYDOWN, VK_RIGHT, 0); Sleep(400);
+    IUIAutomationElement* root2 = nullptr; CHECK(SUCCEEDED(ua->ElementFromHandle(h, &root2)));
+    if (root2) { IUIAutomationElement* e = nullptr; bool ok = find_prefix(w, root2, L"inicio ", &e); std::wprintf(L"item change: %s\n", ok ? L"found" : L"MISSING"); CHECK(ok); if (ok) e->Release(); root2->Release(); } }
   TerminateProcess(pi.hProcess, 0); CloseHandle(pi.hProcess); CloseHandle(pi.hThread);
   std::printf(fails ? "UIA TEST FAILED %d\n" : "UIA TEST OK\n", fails); return fails ? 1 : 0;
 }
