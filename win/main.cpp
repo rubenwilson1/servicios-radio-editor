@@ -174,7 +174,7 @@ static void import_dialog() {
   say(import_files(c, files));
 }
 enum MenuId { MI_IMPORT = 1001, MI_EXIT, MI_COPY = 1101, MI_CUT, MI_PASTE, MI_DELETE, MI_UNDO, MI_REDO, MI_PROCESS,
-  MI_FX_ITEM = 1201, MI_FX_TRACK, MI_PLAY = 1301, MI_REC, MI_HOME, MI_END, MI_ARM, MI_MUTE, MI_PREV_ITEM, MI_NEXT_ITEM, MI_UPDATE };
+  MI_FX_ITEM = 1201, MI_FX_TRACK, MI_PLAY = 1301, MI_REC, MI_HOME, MI_END, MI_ARM, MI_MUTE, MI_PREV_ITEM, MI_NEXT_ITEM, MI_UPDATE, MI_VERSION };
 // Menu bar: Archivo, Edición, Efectos, Controles. Native menus are read by NVDA with Alt.
 static HMENU make_menus() {
   HMENU bar = CreateMenu();
@@ -211,6 +211,7 @@ static HMENU make_menus() {
   AppendMenuW(c2, MF_STRING, MI_NEXT_ITEM, L"Elemento &siguiente\tCtrl+Derecha o Alt+Derecha");
   AppendMenuW(c2, MF_SEPARATOR, 0, nullptr);
   AppendMenuW(c2, MF_STRING, MI_UPDATE, L"Buscar &actualizaciones\tCtrl+U");
+  AppendMenuW(c2, MF_STRING, MI_VERSION, L"&Versión del programa");
   AppendMenuW(bar, MF_POPUP, (UINT_PTR)c2, L"&Controles");
   return bar;
 }
@@ -236,6 +237,7 @@ static void menu_action(int id) {
     case MI_PREV_ITEM: handle_action(VK_LEFT, false, false); break;
     case MI_NEXT_ITEM: handle_action(VK_RIGHT, false, false); break;
     case MI_UPDATE: handle_action('U', true, false); break;
+    case MI_VERSION: say(std::string("Versión ") + sre::build_id()); break;
   }
 }
 static WNDPROC g_oldlb;
