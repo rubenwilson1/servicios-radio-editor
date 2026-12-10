@@ -276,7 +276,8 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR, int show) {
   g_lt = CreateWindowW(L"LISTBOX", L"Pistas", WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT, 0, 0, 10, 10, g_hwnd, (HMENU)101, hi, 0);
   g_oldlb = (WNDPROC)SetWindowLongPtrW(g_lt, GWLP_WNDPROC, (LONG_PTR)LbProc);
   { INITCOMMONCONTROLSEX ic{sizeof ic, ICC_BAR_CLASSES}; InitCommonControlsEx(&ic); }
-  fill_all(); g_io.start_playback(g_eng); sre::updater_check_async(g_hwnd, false);
+  fill_all(); g_io.start_playback(g_eng);
+  if (GetEnvironmentVariableW(L"SRE_NO_UPDATE_CHECK", nullptr, 0) == 0) sre::updater_check_async(g_hwnd, false);  // tests set this so the announcement cannot race their keystrokes
   ShowWindow(g_hwnd, show); SetFocus(g_lt);
   MSG msg; while (GetMessage(&msg, 0, 0, 0)) { if (!IsDialogMessageW(g_hwnd, &msg)) { TranslateMessage(&msg); DispatchMessage(&msg); } }
   return 0;
