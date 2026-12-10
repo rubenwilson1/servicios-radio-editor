@@ -11,11 +11,14 @@
 #endif
 #include <windows.h>
 #include <shellapi.h>
+#include <shlobj.h>
 #include <commdlg.h>
 #include <algorithm>
 #include <memory>
 #include <string>
 #include <vector>
+#include <cstdio>
+#include <cstring>
 #include "../core/a11y_tree.h"
 #include "../core/audio.h"
 #include "../core/audio_io.h"
@@ -27,6 +30,18 @@ using namespace tk;
 
 static SharedModel g_m; static Editor g_e(g_m); static Engine g_eng(g_m); static AudioIO g_io;
 static HWND g_hwnd, g_lt, g_lbl1;
+// Diagnostic log (dev builds): one line per relevant event, on the Desktop so Rubén can find it.
+static void diag(const std::string& s) {
+  wchar_t desk[MAX_PATH];
+  if (FAILED(SHGetFolderPathW(nullptr, CSIDL_DESKTOPDIRECTORY, nullptr, 0, desk))) return;
+  std::wstring path = std::wstring(desk) + L"\\sre_diag.txt";
+  HANDLE f = CreateFileW(path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (f == INVALID_HANDLE_VALUE) return;
+  SYSTEMTIME t; GetLocalTime(&t);
+  char hdr[64]; snprintf(hdr, sizeof hdr, "[%02d:%02d:%02d.%03d] ", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds);
+  DWORD w; WriteFile(f, hdr, (DWORD)strlen(hdr), &w, nullptr); WriteFile(f, s.c_str(), (DWORD)s.size(), &w, nullptr); WriteFile(f, "\r\n", 2, &w, nullptr);
+  CloseHandle(f);
+}
 static std::vector<int> g_ci;  // current item per track (-1 none)
 static bool g_item_only = false;  // left/right: read only the item (no track name/number)
 static std::string g_msg;      // one-shot spoken prefix, read with the next line
@@ -57,15 +72,22 @@ static void fill_all() {
   SendMessageW(g_lt, LB_SETCURSEL, p.cur_track, 0); SendMessageW(g_lt, WM_SETREDRAW, TRUE, 0);
 }
 // Rewrite the line (with the pending message) and keep it selected so NVDA reads it again.
+static std::string narrow(const std::wstring& w);
 static void say(const std::string& msg) {
   int c = (int)SendMessageW(g_lt, LB_GETCURSEL, 0, 0); if (c < 0) c = 0;
   g_msg = msg; g_m.edit([&](Project& p) { p.cur_track = c; if (c < (int)g_ci.size()) p.cur_item = g_ci[c]; });
   Project p = snap(); if (c >= (int)p.tracks.size()) return;
+  std::wstring line = track_text(p, c);
   SendMessageW(g_lt, WM_SETREDRAW, FALSE, 0);
-  SendMessageW(g_lt, LB_DELETESTRING, c, 0); SendMessageW(g_lt, LB_INSERTSTRING, c, (LPARAM)track_text(p, c).c_str());
+  SendMessageW(g_lt, LB_DELETESTRING, c, 0); SendMessageW(g_lt, LB_INSERTSTRING, c, (LPARAM)line.c_str());
   SendMessageW(g_lt, LB_SETCURSEL, c, 0); SendMessageW(g_lt, WM_SETREDRAW, TRUE, 0);
+  diag(std::string("say pista ") + std::to_string(c) + (g_item_only ? " [elemento]: " : " [linea]: ") + narrow(line));
   g_msg.clear();
-  // Name change first: without it NVDA re-reads its cached text for the line and repeats the old item.
+  // NVDA drops repeated focus events on the same object, so the second Ctrl+Arrow was never spoken
+  // as new content. Move the announced focus to the list itself first: the item focus that follows
+  // is then a NEW focus change and gets spoken with the fresh text. Name change first so any cache
+  // keyed on the item is invalidated too.
+  NotifyWinEvent(EVENT_OBJECT_FOCUS, g_lt, OBJID_CLIENT, 0);
   NotifyWinEvent(EVENT_OBJECT_NAMECHANGE, g_lt, OBJID_CLIENT, c + 1);
   NotifyWinEvent(EVENT_OBJECT_SELECTION, g_lt, OBJID_CLIENT, c + 1);
   NotifyWinEvent(EVENT_OBJECT_FOCUS, g_lt, OBJID_CLIENT, c + 1);
@@ -154,7 +176,8 @@ static bool handle_action(int w, bool ctrl, bool shift) {
     if (w == VK_LEFT || w == VK_RIGHT) {
       int n = (int)p.tracks[c].items.size();
       int d = w == VK_RIGHT ? (it < 0 ? 0 : it + 1) : (it < 0 ? -1 : it - 1);
-      if (n == 0 || d < 0 || d >= n) { MessageBeep(MB_OK); return true; }
+      if (n == 0 || d < 0 || d >= n) { diag("elemento SIN CAMBIO pista " + std::to_string(c) + " item " + std::to_string(it) + " de " + std::to_string(n) + " (tope, pitido)"); MessageBeep(MB_OK); return true; }
+      diag("elemento pista " + std::to_string(c) + ": " + std::to_string(it) + " -> " + std::to_string(d) + " de " + std::to_string(n));
       g_ci[c] = d; g_item_only = true; say(""); g_item_only = false; return true; }
     return true;
 }
@@ -242,9 +265,9 @@ static void menu_action(int id) {
 }
 static WNDPROC g_oldlb;
 static LRESULT CALLBACK LbProc(HWND h, UINT m, WPARAM w, LPARAM l) {
-  if (m == WM_KEYDOWN) { handle_action((int)w, !!(GetKeyState(VK_CONTROL) & 0x8000), !!(GetKeyState(VK_SHIFT) & 0x8000)); return 0; }
+  if (m == WM_KEYDOWN) { if (w == VK_LEFT || w == VK_RIGHT) diag(std::string("tecla KEYDOWN ") + (w == VK_RIGHT ? "derecha" : "izquierda") + " ctrl=" + ((GetKeyState(VK_CONTROL) & 0x8000) ? "1" : "0") + " foco-en-lista=" + (GetFocus() == g_lt ? "1" : "0") + " sel=" + std::to_string((int)SendMessageW(g_lt, LB_GETCURSEL, 0, 0))); handle_action((int)w, !!(GetKeyState(VK_CONTROL) & 0x8000), !!(GetKeyState(VK_SHIFT) & 0x8000)); return 0; }
   // Alt+Left/Right: same item move, arrives as SYSKEY and does not clash with NVDA's word navigation.
-  if (m == WM_SYSKEYDOWN && (w == VK_LEFT || w == VK_RIGHT)) { handle_action((int)w, false, false); return 0; }
+  if (m == WM_SYSKEYDOWN && (w == VK_LEFT || w == VK_RIGHT)) { diag(std::string("tecla SYSKEYDOWN ") + (w == VK_RIGHT ? "derecha" : "izquierda") + " (alt) foco-en-lista=" + (GetFocus() == g_lt ? "1" : "0")); handle_action((int)w, false, false); return 0; }
   if (m == WM_CHAR) return 0;
   if (m == WM_GETDLGCODE) return DLGC_WANTALLKEYS;
   return CallWindowProcW(g_oldlb, h, m, w, l);
@@ -255,7 +278,7 @@ static LRESULT CALLBACK Proc(HWND h, UINT m, WPARAM w, LPARAM l) {
       MoveWindow(g_lbl1, 8, 4, W_ - 16, 20, TRUE); MoveWindow(g_lt, 8, 26, W_ - 16, H_ - 34, TRUE); return 0; }
     case WM_SETFOCUS: SetFocus(g_lt); return 0;
     case WM_TIMER: if (g_rec) { std::vector<float> a, b; g_io.drain_capture(a, b); g_rl.insert(g_rl.end(), a.begin(), a.end()); g_rr.insert(g_rr.end(), b.begin(), b.end()); } return 0;
-    case sre::WM_UPD_ANNOUNCE: { std::string* s = (std::string*)l; say(*s); delete s; return 0; }
+    case sre::WM_UPD_ANNOUNCE: { std::string* s = (std::string*)l; diag("anuncio updater: " + *s); say(*s); delete s; return 0; }
     case sre::WM_UPD_QUIT: PostQuitMessage(0); return 0;
     case WM_COMMAND:
       if (HIWORD(w) == LBN_SELCHANGE && (HWND)l == g_lt) { int s = (int)SendMessageW(g_lt, LB_GETCURSEL, 0, 0); if (s >= 0) g_m.edit([&](Project& p) { p.cur_track = s; }); }
@@ -278,6 +301,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR, int show) {
   { INITCOMMONCONTROLSEX ic{sizeof ic, ICC_BAR_CLASSES}; InitCommonControlsEx(&ic); }
   fill_all(); g_io.start_playback(g_eng);
   if (GetEnvironmentVariableW(L"SRE_NO_UPDATE_CHECK", nullptr, 0) == 0) sre::updater_check_async(g_hwnd, false);  // tests set this so the announcement cannot race their keystrokes
+  diag(std::string("inicio del programa, version ") + sre::build_id());
   ShowWindow(g_hwnd, show); SetFocus(g_lt);
   MSG msg; while (GetMessage(&msg, 0, 0, 0)) { if (!IsDialogMessageW(g_hwnd, &msg)) { TranslateMessage(&msg); DispatchMessage(&msg); } }
   return 0;
