@@ -26,6 +26,7 @@
 #include "fx_ui.h"
 #include "updater.h"
 #include <commctrl.h>
+#include <uiautomation.h>
 using namespace tk;
 
 static SharedModel g_m; static Editor g_e(g_m); static Engine g_eng(g_m); static AudioIO g_io;
@@ -94,6 +95,44 @@ static void say(const std::string& msg) {
 }
 static void clamp_ci() { Project p = snap(); g_ci.resize(p.tracks.size(), -1);
   for (size_t i = 0; i < p.tracks.size(); ++i) { int n = (int)p.tracks[i].items.size(); if (g_ci[i] >= n) g_ci[i] = n - 1; } }
+
+// --- Announcement A/B test (diagnostic build): 4 mechanisms, unique marker words so we know
+// exactly which one NVDA speaks. Each test fires the marker twice ("primera", then "segunda"
+// 900 ms later) so we also see whether a repeated announcement on the same object gets through.
+static HWND g_sp = nullptr;   // offscreen edit used by mechanism 4
+static int g_test_mech = 0;   // mechanism whose second fire is pending (timer 20)
+static const UINT T_TEST_SECOND = 20, T_FOCUS_BACK = 21;
+static void fire_test(int mech, bool second) {
+  static const char* words[4] = {"alfa", "bravo", "charlie", "delta"};
+  std::string text = std::string("prueba ") + words[mech - 1] + (second ? " segunda" : " primera");
+  diag(std::string("prueba mecanismo ") + std::to_string(mech) + (second ? " segunda" : " primera") + ": " + text);
+  int c = (int)SendMessageW(g_lt, LB_GETCURSEL, 0, 0); if (c < 0) c = 0;
+  std::wstring wt = W(text);
+  if (mech == 1) { say(text); return; }
+  if (mech == 2) {
+    // Live region: the item line becomes the marker text and we raise a live-region change on it.
+    SendMessageW(g_lt, WM_SETREDRAW, FALSE, 0);
+    SendMessageW(g_lt, LB_DELETESTRING, c, 0); SendMessageW(g_lt, LB_INSERTSTRING, c, (LPARAM)wt.c_str());
+    SendMessageW(g_lt, LB_SETCURSEL, c, 0); SendMessageW(g_lt, WM_SETREDRAW, TRUE, 0);
+    NotifyWinEvent(EVENT_OBJECT_LIVEREGIONCHANGED, g_lt, OBJID_CLIENT, c + 1);
+    return;
+  }
+  if (mech == 3) {
+    // UIA notification (what NVDA uses for aria-live announcements) on the list's host provider.
+    IRawElementProviderSimple* prov = nullptr;
+    if (SUCCEEDED(UiaHostProviderFromHwnd(g_lt, &prov)) && prov) {
+      BSTR b = SysAllocString(wt.c_str()); BSTR a = SysAllocString(L"sre-prueba");
+      HRESULT hr = UiaRaiseNotificationEvent(prov, NotificationKind_ItemAdded, NotificationProcessing_ImportantMostRecent, b, a);
+      diag(std::string("prueba uia notify hr=") + std::to_string((long)hr));
+      SysFreeString(b); SysFreeString(a); prov->Release();
+    } else diag("prueba uia notify: sin proveedor");
+    return;
+  }
+  // Mechanism 4: classic focus bounce to an offscreen read-only edit holding the text.
+  SetWindowTextW(g_sp, wt.c_str());
+  SetFocus(g_sp);
+  SetTimer(g_hwnd, T_FOCUS_BACK, 350, nullptr);
+}
 
 static bool clipboard_files(std::vector<std::wstring>& out) {
   if (!OpenClipboard(g_hwnd)) return false;
@@ -197,7 +236,8 @@ static void import_dialog() {
   say(import_files(c, files));
 }
 enum MenuId { MI_IMPORT = 1001, MI_EXIT, MI_COPY = 1101, MI_CUT, MI_PASTE, MI_DELETE, MI_UNDO, MI_REDO, MI_PROCESS,
-  MI_FX_ITEM = 1201, MI_FX_TRACK, MI_PLAY = 1301, MI_REC, MI_HOME, MI_END, MI_ARM, MI_MUTE, MI_PREV_ITEM, MI_NEXT_ITEM, MI_UPDATE, MI_VERSION };
+  MI_FX_ITEM = 1201, MI_FX_TRACK, MI_PLAY = 1301, MI_REC, MI_HOME, MI_END, MI_ARM, MI_MUTE, MI_PREV_ITEM, MI_NEXT_ITEM, MI_UPDATE, MI_VERSION,
+  MI_TEST1 = 1401, MI_TEST2, MI_TEST3, MI_TEST4 };
 // Menu bar: Archivo, Edición, Efectos, Controles. Native menus are read by NVDA with Alt.
 static HMENU make_menus() {
   HMENU bar = CreateMenu();
@@ -233,6 +273,11 @@ static HMENU make_menus() {
   AppendMenuW(c2, MF_STRING, MI_PREV_ITEM, L"Elemento an&terior\tCtrl+Izquierda o Alt+Izquierda");
   AppendMenuW(c2, MF_STRING, MI_NEXT_ITEM, L"Elemento &siguiente\tCtrl+Derecha o Alt+Derecha");
   AppendMenuW(c2, MF_SEPARATOR, 0, nullptr);
+  AppendMenuW(c2, MF_STRING, MI_TEST1, L"Prueba de anuncio &1 (foco y cambio de nombre)");
+  AppendMenuW(c2, MF_STRING, MI_TEST2, L"Prueba de anuncio &2 (región activa)");
+  AppendMenuW(c2, MF_STRING, MI_TEST3, L"Prueba de anuncio &3 (notificación UIA)");
+  AppendMenuW(c2, MF_STRING, MI_TEST4, L"Prueba de anuncio &4 (rebote de foco)");
+  AppendMenuW(c2, MF_SEPARATOR, 0, nullptr);
   AppendMenuW(c2, MF_STRING, MI_UPDATE, L"Buscar &actualizaciones\tCtrl+U");
   AppendMenuW(c2, MF_STRING, MI_VERSION, L"&Versión del programa");
   AppendMenuW(bar, MF_POPUP, (UINT_PTR)c2, L"&Controles");
@@ -261,6 +306,8 @@ static void menu_action(int id) {
     case MI_NEXT_ITEM: handle_action(VK_RIGHT, false, false); break;
     case MI_UPDATE: handle_action('U', true, false); break;
     case MI_VERSION: say(std::string("Versión ") + sre::build_id()); break;
+    case MI_TEST1: case MI_TEST2: case MI_TEST3: case MI_TEST4:
+      g_test_mech = (int)id - MI_TEST1 + 1; fire_test(g_test_mech, false); SetTimer(g_hwnd, T_TEST_SECOND, 900, nullptr); break;
   }
 }
 static WNDPROC g_oldlb;
@@ -277,7 +324,10 @@ static LRESULT CALLBACK Proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_SIZE: { int W_ = LOWORD(l), H_ = HIWORD(l);
       MoveWindow(g_lbl1, 8, 4, W_ - 16, 20, TRUE); MoveWindow(g_lt, 8, 26, W_ - 16, H_ - 34, TRUE); return 0; }
     case WM_SETFOCUS: SetFocus(g_lt); return 0;
-    case WM_TIMER: if (g_rec) { std::vector<float> a, b; g_io.drain_capture(a, b); g_rl.insert(g_rl.end(), a.begin(), a.end()); g_rr.insert(g_rr.end(), b.begin(), b.end()); } return 0;
+    case WM_TIMER:
+      if (w == T_TEST_SECOND) { KillTimer(h, T_TEST_SECOND); if (g_test_mech) { fire_test(g_test_mech, true); g_test_mech = 0; } return 0; }
+      if (w == T_FOCUS_BACK) { KillTimer(h, T_FOCUS_BACK); SetFocus(g_lt); return 0; }
+      if (g_rec) { std::vector<float> a, b; g_io.drain_capture(a, b); g_rl.insert(g_rl.end(), a.begin(), a.end()); g_rr.insert(g_rr.end(), b.begin(), b.end()); } return 0;
     case sre::WM_UPD_ANNOUNCE: { std::string* s = (std::string*)l; diag("anuncio updater: " + *s); say(*s); delete s; return 0; }
     case sre::WM_UPD_QUIT: PostQuitMessage(0); return 0;
     case WM_COMMAND:
@@ -296,6 +346,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR, int show) {
   g_hwnd = CreateWindowExW(WS_EX_CONTROLPARENT, L"SreMain", L"Servicios Radio Editor", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, 800, 400, 0, 0, hi, 0);
   SetMenu(g_hwnd, make_menus());
   g_lbl1 = CreateWindowW(L"STATIC", L"Pistas", WS_CHILD | WS_VISIBLE, 0, 0, 10, 10, g_hwnd, 0, hi, 0);
+  g_sp = CreateWindowW(L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_READONLY | ES_MULTILINE, -400, -400, 200, 24, g_hwnd, 0, hi, 0);
   g_lt = CreateWindowW(L"LISTBOX", L"Pistas", WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT, 0, 0, 10, 10, g_hwnd, (HMENU)101, hi, 0);
   g_oldlb = (WNDPROC)SetWindowLongPtrW(g_lt, GWLP_WNDPROC, (LONG_PTR)LbProc);
   { INITCOMMONCONTROLSEX ic{sizeof ic, ICC_BAR_CLASSES}; InitCommonControlsEx(&ic); }
