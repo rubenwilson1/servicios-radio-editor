@@ -42,6 +42,7 @@ static std::wstring cur_line(HWND lb) {
 
 int wmain(int argc, wchar_t** argv) {
   if (argc < 2) { fwprintf(stderr, L"usage: key_test <exe>\n"); return 2; }
+  SetEnvironmentVariableW(L"SRE_NO_UPDATE_CHECK", L"1");  // inherited by the child: no startup announcement races the test
   STARTUPINFOW si{sizeof si}; PROCESS_INFORMATION pi{};
   if (!CreateProcessW(argv[1], nullptr, nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) { fwprintf(stderr, L"cannot launch\n"); return 2; }
   HWND h = nullptr;
