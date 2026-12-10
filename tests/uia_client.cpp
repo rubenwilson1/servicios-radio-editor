@@ -31,6 +31,7 @@ static bool find_prefix(IUIAutomationTreeWalker* w, IUIAutomationElement* e, con
 int wmain(int argc, wchar_t** argv) {
   std::wstring exe = argc > 1 ? argv[1] : L"servicios_radio_editor.exe";
   CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+  SetEnvironmentVariableW(L"SRE_NO_UPDATE_CHECK", L"1");  // inherited by the child: no startup announcement races the test
   STARTUPINFOW si{sizeof si}; PROCESS_INFORMATION pi{};
   std::wstring cmd = L"\"" + exe + L"\""; CHECK(CreateProcessW(nullptr, &cmd[0], 0, 0, FALSE, 0, 0, 0, &si, &pi));
   HWND h = nullptr; for (int i = 0; i < 100 && !h; ++i) { Sleep(100); h = FindWindowW(L"SreMain", nullptr); }
