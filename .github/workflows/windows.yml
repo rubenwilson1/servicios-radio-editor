@@ -17,10 +17,19 @@ jobs:
           Invoke-WebRequest -Uri https://raw.githubusercontent.com/mackron/miniaudio/0.11.26/miniaudio.h -OutFile third_party/miniaudio.h
           $h = (Get-FileHash third_party/miniaudio.h -Algorithm SHA256).Hash.ToLower()
           if ($h -ne '6b376c7fbb1352ba1e0e432ab66069b335ea9405e45cb6c30b97ef0f3c9c3e0e') { throw "miniaudio hash mismatch: $h" }
+      - name: Bake build id into win/build_id.h
+        run: |
+          $h = "#pragma once`n#ifndef SRE_BUILD_ID`n#define SRE_BUILD_ID `"$env:GITHUB_SHA`"`n#endif`n"
+          Set-Content -Path win/build_id.h -Value $h -Encoding ascii -NoNewline
+          if (-not (Get-Content win/build_id.h -Raw).Contains($env:GITHUB_SHA)) { throw "build id not written" }
       - name: Configure
-        run: cmake -S . -B build -A x64 -DSRE_BUILD_ID=$env:GITHUB_SHA
+        run: cmake -S . -B build -A x64
       - name: Build
         run: cmake --build build --config Release
+      - name: Verify build id baked into exe
+        run: |
+          $s = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes("build\Release\servicios_radio_editor.exe"))
+          if (-not $s.Contains($env:GITHUB_SHA)) { throw "SRE_BUILD_ID not baked into exe" }
       - name: Core tests
         run: ctest --test-dir build -C Release --output-on-failure
       - name: UI Automation test (reads the accessibility tree like a screen reader)
